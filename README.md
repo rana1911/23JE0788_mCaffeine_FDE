@@ -54,6 +54,29 @@ docker run -p 8080:8080 --env-file .env po-tool
 
 Multi-stage: Node builds the frontend → Go compiles a static binary with it embedded → `debian:bookworm-slim` with `poppler-utils` and `ca-certificates`, running as uid 10001.
 
+## Commands
+
+The binary has two subcommands:
+
+- `server` / `server serve`: run the HTTP server. Applies pending migrations at startup. If the DB is unreachable it starts anyway and retries in the background.
+- `server migrate`: apply pending migrations and exit.
+
+## Database
+
+Migrations live in [internal/store/migrations](internal/store/migrations) and are embedded in the binary. Tables are in the private `app` schema (not exposed by Supabase's Data API), with RLS enabled and no policies.
+
+- `users`: `roles text[]` restricted to `creator`/`approver`
+- `purchase_orders`: one `document_total_paise` (BIGINT paise), DATE for `po_date`/`delivery_date`, unique `po_number`. Any approver reviews any SUBMITTED PO (no assignment). `reviewed_by`/`reviewed_at`/`review_comment` are set only while APPROVED/REJECTED and must be cleared on resubmit; a reviewer can never be the creator. The rule that line totals sum to the document total within ₹1 is checked in Go on validate and submit, not in SQL.
+- `po_line_items`
+- `po_actions`: append-only audit log; a trigger rejects UPDATE, DELETE and TRUNCATE
+
+Integration tests (they drop the `app` schema, so use a throwaway database):
+
+```sh
+docker run -d --name pg -p 55432:5432 -e POSTGRES_PASSWORD=pw postgres:16-alpine
+TEST_DATABASE_URL='postgres://postgres:pw@localhost:55432/postgres?sslmode=disable' go test ./...
+```
+
 ## Endpoints
 
 - `GET /health`: runs `SELECT 1` with a 2 s timeout. `200 {"status":"ok"}` or `503`.

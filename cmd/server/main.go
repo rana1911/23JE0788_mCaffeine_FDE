@@ -1,5 +1,8 @@
-// Command server runs the Purchase Order Management Tool: JSON API under
-// /api, health check at /health, and the embedded React app everywhere else.
+// Command server runs the Purchase Order Management Tool.
+//
+//	server [serve]   HTTP server: /api, /health and the embedded React app.
+//	                 Applies pending migrations on startup.
+//	server migrate   apply pending database migrations and exit
 package main
 
 import (
@@ -21,26 +24,69 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
-		slog.Error("server exited", slog.Any("error", err))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	cmd := "serve"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve(ctx)
+	case "migrate":
+		err = migrate(ctx, logger)
+	default:
+		err = fmt.Errorf("unknown command %q (want serve or migrate)", cmd)
+	}
+	if err != nil {
+		slog.Error("command failed", slog.String("command", cmd), slog.Any("error", err))
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	// Bootstrap logger at INFO until config tells us the level.
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
+func openDB(ctx context.Context) (*store.DB, error) {
+	url, err := config.LoadDatabaseURL(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, url)
+}
 
+func migrate(ctx context.Context, logger *slog.Logger) error {
+	db, err := openDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return runMigrations(ctx, logger, db)
+}
+
+func runMigrations(ctx context.Context, logger *slog.Logger, db *store.DB) error {
+	applied, err := db.Migrate(ctx)
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if len(applied) == 0 {
+		logger.Info("database schema up to date")
+	} else {
+		logger.Info("migrations applied", slog.Any("versions", applied))
+	}
+	return nil
+}
+
+func serve(ctx context.Context) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(logger)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	db, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
@@ -48,15 +94,21 @@ func run() error {
 	}
 	defer db.Close()
 
-	// Report database reachability at startup but do not exit: /health will
-	// return 503 until it recovers, which is what Render expects to see.
+	// If the database is reachable, apply migrations now and refuse to start
+	// on a broken migration. If it is not reachable, start anyway (/health
+	// reports 503) and keep retrying migrations in the background.
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	if err := db.Check(pingCtx); err != nil {
-		logger.Warn("database not reachable at startup", slog.Any("error", err))
-	} else {
-		logger.Info("database reachable")
-	}
+	reachable := db.Check(pingCtx) == nil
 	cancel()
+	if reachable {
+		logger.Info("database reachable")
+		if err := runMigrations(ctx, logger, db); err != nil {
+			return err
+		}
+	} else {
+		logger.Warn("database not reachable at startup; will retry migrations in background")
+		go retryMigrations(ctx, logger, db)
+	}
 
 	if _, err := exec.LookPath("pdftotext"); err != nil {
 		logger.Warn("pdftotext not found on PATH; PDF extraction will fail")
@@ -99,4 +151,25 @@ func run() error {
 	}
 	logger.Info("server stopped")
 	return nil
+}
+
+func retryMigrations(ctx context.Context, logger *slog.Logger, db *store.DB) {
+	delay := 5 * time.Second
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		mctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := runMigrations(mctx, logger, db)
+		cancel()
+		if err == nil {
+			return
+		}
+		logger.Error("background migration attempt failed", slog.Any("error", err))
+		if delay < time.Minute {
+			delay *= 2
+		}
+	}
 }

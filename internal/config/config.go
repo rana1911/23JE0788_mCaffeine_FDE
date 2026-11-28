@@ -55,8 +55,8 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 
 	cfg.DatabaseURL = required("DATABASE_URL")
 	if cfg.DatabaseURL != "" {
-		if u, err := url.Parse(cfg.DatabaseURL); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
-			errs = append(errs, errors.New("DATABASE_URL must be a postgres:// or postgresql:// URL"))
+		if err := checkDatabaseURL(cfg.DatabaseURL); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -85,4 +85,23 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("invalid configuration: %w", errors.Join(errs...))
 	}
 	return cfg, nil
+}
+
+// LoadDatabaseURL reads only DATABASE_URL, for the migrate and seed commands.
+func LoadDatabaseURL(getenv func(string) string) (string, error) {
+	v := strings.TrimSpace(getenv("DATABASE_URL"))
+	if v == "" {
+		return "", errors.New("invalid configuration: DATABASE_URL is required")
+	}
+	if err := checkDatabaseURL(v); err != nil {
+		return "", fmt.Errorf("invalid configuration: %w", err)
+	}
+	return v, nil
+}
+
+func checkDatabaseURL(v string) error {
+	if u, err := url.Parse(v); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
+		return errors.New("DATABASE_URL must be a postgres:// or postgresql:// URL")
+	}
+	return nil
 }
