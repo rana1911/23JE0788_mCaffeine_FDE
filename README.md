@@ -56,10 +56,16 @@ Multi-stage: Node builds the frontend → Go compiles a static binary with it em
 
 ## Commands
 
-The binary has two subcommands:
+The binary has three subcommands:
 
 - `server` / `server serve`: run the HTTP server. Applies pending migrations at startup. If the DB is unreachable it starts anyway and retries in the background.
 - `server migrate`: apply pending migrations and exit.
+- `server seed`: apply migrations, then create or reconcile `creator1`, `creator2`, `approver1`, `lead1` (creator + approver). Passwords are read from `SEED_PASSWORD_*`. Safe to rerun: unchanged users are not rewritten.
+
+```sh
+# against Supabase from your machine (or: docker run --env-file .env po-tool seed)
+go run ./cmd/server seed
+```
 
 ## Database
 
@@ -76,6 +82,14 @@ Integration tests (they drop the `app` schema, so use a throwaway database):
 docker run -d --name pg -p 55432:5432 -e POSTGRES_PASSWORD=pw postgres:16-alpine
 TEST_DATABASE_URL='postgres://postgres:pw@localhost:55432/postgres?sslmode=disable' go test ./...
 ```
+
+## Auth
+
+- `POST /api/auth/login {username, password}`: sets the `po_session` cookie (HS256 JWT, HttpOnly, Secure, SameSite=Lax, 8 h). Unknown user, wrong password and inactive account all return the same `401 invalid_credentials`, with equal timing.
+- `POST /api/auth/logout`: clears the cookie (204).
+- `GET /api/auth/me`: the current user.
+
+Only HS256 tokens with the right issuer, audience and expiry are accepted. Identity comes solely from the verified token's subject. Effective roles are the token's roles intersected with the user's current roles in the DB, so a revoked role or deactivated account takes effect immediately. `RequireAuth` and `RequireRole` live in [middleware/auth.go](internal/httpapi/middleware/auth.go). All non-GET `/api` requests must send `X-Requested-With` (CSRF defence alongside SameSite).
 
 ## Endpoints
 

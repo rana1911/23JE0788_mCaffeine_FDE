@@ -43,3 +43,25 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 export type Health = { status: string; database: string };
 
 export const getHealth = () => apiFetch<Health>("/health");
+
+export type Role = "creator" | "approver";
+export type User = { id: string; username: string; display_name: string; roles: Role[] };
+
+const json = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const login = (username: string, password: string) =>
+  apiFetch<User>("/api/auth/login", json({ username, password }));
+
+export const getMe = () => apiFetch<User>("/api/auth/me");
+
+export async function logout(): Promise<void> {
+  await fetch("/api/auth/logout", {
+    method: "POST",
+    headers: { "X-Requested-With": "fetch" },
+    credentials: "same-origin",
+  });
+}

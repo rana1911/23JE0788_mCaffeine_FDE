@@ -3,6 +3,8 @@ package httpx
 import (
 	"context"
 	"log/slog"
+
+	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/domain"
 )
 
 type ctxKey int
@@ -10,7 +12,21 @@ type ctxKey int
 const (
 	requestIDKey ctxKey = iota
 	loggerKey
+	principalKey
 )
+
+// WithPrincipal stores the authenticated user. Only the auth middleware
+// calls this, after verifying the session token.
+func WithPrincipal(ctx context.Context, u domain.User) context.Context {
+	return context.WithValue(ctx, principalKey, u)
+}
+
+// Principal returns the authenticated user set by the auth middleware. This
+// is the only source of identity and roles for handlers and services.
+func Principal(ctx context.Context) (domain.User, bool) {
+	u, ok := ctx.Value(principalKey).(domain.User)
+	return u, ok
+}
 
 func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, requestIDKey, id)

@@ -3,6 +3,8 @@
 //	server [serve]   HTTP server: /api, /health and the embedded React app.
 //	                 Applies pending migrations on startup.
 //	server migrate   apply pending database migrations and exit
+//	server seed      apply migrations, then create/update the seed users
+//	                 (passwords from SEED_PASSWORD_* env vars) and exit
 package main
 
 import (
@@ -17,8 +19,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/auth"
 	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/config"
 	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/httpapi"
+	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/seed"
 	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/store"
 	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/web"
 )
@@ -41,8 +45,10 @@ func main() {
 		err = serve(ctx)
 	case "migrate":
 		err = migrate(ctx, logger)
+	case "seed":
+		err = seedUsers(ctx, logger)
 	default:
-		err = fmt.Errorf("unknown command %q (want serve or migrate)", cmd)
+		err = fmt.Errorf("unknown command %q (want serve, migrate or seed)", cmd)
 	}
 	if err != nil {
 		slog.Error("command failed", slog.String("command", cmd), slog.Any("error", err))
@@ -80,6 +86,26 @@ func runMigrations(ctx context.Context, logger *slog.Logger, db *store.DB) error
 	return nil
 }
 
+func seedUsers(ctx context.Context, logger *slog.Logger) error {
+	users, err := seed.Users(os.Getenv) // validate env before touching the DB
+	if err != nil {
+		return err
+	}
+	db, err := openDB(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := runMigrations(ctx, logger, db); err != nil {
+		return err
+	}
+	outcomes, err := seed.Run(ctx, db, users)
+	for _, o := range outcomes {
+		logger.Info("seed user", slog.String("username", o.Username), slog.String("result", string(o.Result)))
+	}
+	return err
+}
+
 func serve(ctx context.Context) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -113,12 +139,16 @@ func serve(ctx context.Context) error {
 	if _, err := exec.LookPath("pdftotext"); err != nil {
 		logger.Warn("pdftotext not found on PATH; PDF extraction will fail")
 	}
+	auth.WarmUp()
+
+	authSvc := &auth.Service{Users: db, Tokens: auth.NewTokens(cfg.JWTSecret), Log: logger}
 
 	srv := &http.Server{
 		Addr: fmt.Sprintf(":%d", cfg.Port),
 		Handler: httpapi.NewRouter(httpapi.Deps{
 			Logger: logger,
 			DB:     db,
+			Auth:   authSvc,
 			Static: web.DistFS(),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,

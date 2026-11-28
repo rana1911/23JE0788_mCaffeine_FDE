@@ -14,9 +14,16 @@ import (
 	"github.com/rana1911/23JE0788_mCaffeine_FDE/internal/web"
 )
 
+// AuthService is satisfied by *auth.Service.
+type AuthService interface {
+	handlers.LoginService
+	middleware.Authenticator
+}
+
 type Deps struct {
 	Logger *slog.Logger
 	DB     handlers.DBChecker
+	Auth   AuthService
 	Static fs.FS // built frontend (web.DistFS())
 }
 
@@ -34,10 +41,27 @@ func NewRouter(d Deps) http.Handler {
 	r.Method(http.MethodGet, "/health", health)
 	r.Method(http.MethodHead, "/health", health)
 
+	authH := handlers.Auth{Svc: d.Auth}
+	requireAuth := middleware.RequireAuth(d.Auth)
+
 	r.Route("/api", func(api chi.Router) {
-		// Feature routes are added here in later steps.
+		api.Use(middleware.RequireCSRFHeader)
 		api.NotFound(jsonNotFound)
 		api.MethodNotAllowed(jsonMethodNotAllowed)
+
+		// Public.
+		api.Method(http.MethodPost, "/auth/login", httpx.HandlerFunc(authH.Login))
+		api.Method(http.MethodPost, "/auth/logout", httpx.HandlerFunc(authH.Logout))
+
+		// Authenticated. Identity and roles come only from the verified cookie.
+		api.Group(func(p chi.Router) {
+			p.Use(requireAuth)
+			p.Method(http.MethodGet, "/auth/me", httpx.HandlerFunc(authH.Me))
+
+			// Role-gated groups for upcoming PO routes, e.g.:
+			//   p.With(middleware.RequireRole(domain.RoleCreator)).Post("/pos", ...)
+			//   p.With(middleware.RequireRole(domain.RoleApprover)).Post("/pos/{id}/approve", ...)
+		})
 	})
 
 	spa := web.NewSPA(d.Static, http.HandlerFunc(http.NotFound))
