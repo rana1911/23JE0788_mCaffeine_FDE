@@ -1,0 +1,24 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# frontend
+web/node_modules/
+web/dist/
+
+# embedded build output (copied in by Docker or `npm run build:embed`)
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+
+# go
+/server
+*.exe
+*.test
+*.out
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+**/node_modules
+web/dist
+internal/web/dist/*
+!internal/web/dist/.gitkeep
+*.exe
+/server
